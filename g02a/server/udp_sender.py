@@ -5,44 +5,52 @@ import urllib.request
 
 UDP_IP = "127.0.0.1"
 UDP_PORT = 5005
-
 HTTP_FRAME_URL = "http://127.0.0.1:8000/frame"
 
-# Simple packet format: frame_id (I), chunk_id (H), total_chunks (H), payload_len (H)
 HEADER_FORMAT = "!IHHH"
 HEADER_SIZE = struct.calcsize(HEADER_FORMAT)
-
-# UDP constraints
 MAX_PACKET_SIZE = 1200
-MAX_PAYLOAD_SIZE = MAX_PACKET_SIZE - HEADER_SIZE  # Simple payload
-
+MAX_PAYLOAD_SIZE = MAX_PACKET_SIZE - HEADER_SIZE
 TARGET_FPS = 8
 MAX_FRAME_BYTES = 100_000
 
 
 def fetch_frame():
-    """Fetch frame as JPEG bytes from HTTP server."""
-    # TODO-A11: Request HTTP_FRAME_URL and read JPEG bytes from response.
-    # TODO-A12: Reject non-200 response, empty body, or frame > MAX_FRAME_BYTES.
-    return None
+    # A11: Fetch JPEG from HTTP
+    try:
+        with urllib.request.urlopen(HTTP_FRAME_URL, timeout=2) as resp:
+            # A12: Validate status and size
+            if resp.status != 200:
+                return None
+            data = resp.read(MAX_FRAME_BYTES + 1)
+            if len(data) == 0 or len(data) > MAX_FRAME_BYTES:
+                return None
+            return data
+    except Exception:
+        return None
 
 
 def chunk_data(data, chunk_size):
-    """Split bytes into equal chunks."""
-    # TODO-A13: Split `data` into list of chunks with max size `chunk_size`.
-    return []
+    # A13: Split into chunks
+    return [data[i:i + chunk_size] for i in range(0, len(data), chunk_size)]
 
 
 def send_frame(sock, frame_id, frame_bytes):
-    """Send frame split into chunks via UDP."""
     chunks = chunk_data(frame_bytes, MAX_PAYLOAD_SIZE)
     total_chunks = len(chunks)
+    total_sent = 0
 
-    # TODO-A14: For each chunk, pack UDP header with struct.pack and append payload.
-    # TODO-A15: Send packet with `sock.sendto(...)` to (UDP_IP, UDP_PORT).
-    # TODO-A16: Add short pacing delay (for example 1ms) to reduce burst loss.
-    _ = (frame_id, total_chunks)
-    return 0
+    for chunk_id, payload in enumerate(chunks):
+        # A14: Pack header
+        header = struct.pack(HEADER_FORMAT, frame_id, chunk_id, total_chunks, len(payload))
+        packet = header + payload
+        # A15: Send UDP packet
+        sock.sendto(packet, (UDP_IP, UDP_PORT))
+        total_sent += len(packet)
+        # A16: 1ms pacing delay
+        time.sleep(0.001)
+
+    return total_sent
 
 
 def main():
@@ -58,37 +66,32 @@ def main():
     print(f"[UDP-SENDER] Sending to {UDP_IP}:{UDP_PORT}")
     print(f"[UDP-SENDER] Source: {HTTP_FRAME_URL}")
     print(f"[UDP-SENDER] Target FPS: {TARGET_FPS}")
-    print(f"[UDP-SENDER] Max packet size: {MAX_PACKET_SIZE} bytes")
-    print(f"[UDP-SENDER] Max payload per packet: {MAX_PAYLOAD_SIZE} bytes")
 
     next_frame_time = time.time()
 
     while True:
         now = time.time()
-        
-        # Respect frame rate
         if now < next_frame_time:
             time.sleep(next_frame_time - now)
             now = time.time()
-        
-        # Fetch frame from HTTP server
+
         frame_bytes = fetch_frame()
         if frame_bytes is None:
             time.sleep(0.05)
             continue
 
-        # TODO-A17: Send frame chunks, update sent counters, and increment frame_id.
-        # Placeholder keeps loop timing and stats output active.
-        time.sleep(0.05)
+        # A17: Send frame, update counters
+        bytes_sent = send_frame(sock, frame_id, frame_bytes)
+        sent_frames += 1
+        sent_bytes += bytes_sent
+        frame_id = (frame_id + 1) & 0xFFFFFFFF
 
-        # Statistics
         now = time.time()
         if now - stat_start >= 1.0:
             elapsed = now - stat_start
             fps = sent_frames / elapsed
             throughput_kbps = (sent_bytes * 8) / (elapsed * 1000)
             print(f"[UDP-SENDER] FPS: {fps:.1f}, Bytes/s: {sent_bytes/elapsed:.0f}, Throughput: {throughput_kbps:.1f} kbps")
-            
             sent_frames = 0
             sent_bytes = 0
             stat_start = now

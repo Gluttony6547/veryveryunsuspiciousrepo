@@ -15,8 +15,6 @@ CLIENT_DIR = ROOT_DIR / "client"
 
 
 class SimpleFrameServer:
-    """Raw-socket HTTP server that stores latest JPEG uploaded by browser screen share."""
-
     def __init__(self, host=HOST, port=PORT):
         self.host = host
         self.port = port
@@ -26,7 +24,6 @@ class SimpleFrameServer:
 
         self.latest_frame = None
         self.latest_frame_time = None
-
         self.start_time = time.time()
         self.frames_uploaded = 0
         self.frames_served = 0
@@ -56,7 +53,6 @@ class SimpleFrameServer:
         method = parts[0].upper()
         target = parts[1]
         headers = {}
-
         for line in lines[1:]:
             if ":" not in line:
                 continue
@@ -70,7 +66,6 @@ class SimpleFrameServer:
             body = b""
         if isinstance(body, str):
             body = body.encode("utf-8")
-
         headers = [
             f"HTTP/1.1 {status} {reason}",
             f"Content-Length: {len(body)}",
@@ -80,18 +75,15 @@ class SimpleFrameServer:
             headers.append(f"Content-Type: {content_type}")
         if extra_headers:
             headers.extend(extra_headers)
-
         response = ("\r\n".join(headers) + "\r\n\r\n").encode("utf-8") + body
         client_sock.sendall(response)
 
     def _send_json(self, client_sock, status, payload):
         body = json.dumps(payload).encode("utf-8")
         self._send_response(
-            client_sock,
-            status,
+            client_sock, status,
             "OK" if status < 400 else "Error",
-            body,
-            content_type="application/json",
+            body, content_type="application/json",
             extra_headers=["Cache-Control: no-store"],
         )
 
@@ -100,7 +92,6 @@ class SimpleFrameServer:
         if not str(path).startswith(str(CLIENT_DIR.resolve())) or not path.exists():
             self._send_response(client_sock, 404, "Not Found")
             return
-
         body = path.read_bytes()
         self._send_response(client_sock, 200, "OK", body, content_type=content_type)
 
@@ -110,17 +101,49 @@ class SimpleFrameServer:
             if frame is not None:
                 self.frames_served += 1
 
-        # TODO-B1: Return 404 JSON when there is no uploaded frame yet.
-        # TODO-B2: Return 200 image/jpeg with Cache-Control no-store when frame exists.
-        _ = frame
-        self._send_json(client_sock, 501, {"error": "TODO-B1/TODO-B2"})
+        # B1: No frame yet → 404
+        if frame is None:
+            self._send_json(client_sock, 404, {"error": "no frame available"})
+            return
+        # B2: Return JPEG frame
+        self._send_response(client_sock, 200, "OK", frame,
+                            content_type="image/jpeg",
+                            extra_headers=["Cache-Control: no-store"])
 
     def _handle_upload_frame(self, client_sock, headers, initial_body):
-        # TODO-B3: Parse and validate Content-Length (1..MAX_FRAME_BYTES).
-        # TODO-B4: Read request body until full JPEG payload is received.
-        # TODO-B5: Save latest frame bytes and update upload statistics.
-        _ = (headers, initial_body)
-        self._send_json(client_sock, 501, {"error": "TODO-B3/TODO-B5"})
+        # B3: Validate Content-Length
+        try:
+            content_length = int(headers.get("content-length", 0))
+        except ValueError:
+            self._send_json(client_sock, 400, {"error": "invalid content-length"})
+            return
+
+        if content_length < 1 or content_length > MAX_FRAME_BYTES:
+            self._send_json(client_sock, 413, {"error": "frame too large or empty"})
+            return
+
+        # B4: Read full body
+        body = initial_body
+        while len(body) < content_length:
+            chunk = client_sock.recv(min(4096, content_length - len(body)))
+            if not chunk:
+                break
+            body += chunk
+
+        if len(body) < content_length:
+            self._send_json(client_sock, 400, {"error": "incomplete body"})
+            return
+
+        jpeg_bytes = body[:content_length]
+
+        # B5: Save frame and update stats
+        with self.lock:
+            self.latest_frame = jpeg_bytes
+            self.latest_frame_time = time.time()
+            self.frames_uploaded += 1
+            self.last_frame_size = len(jpeg_bytes)
+
+        self._send_json(client_sock, 200, {"ok": True, "size": len(jpeg_bytes)})
 
     def stats(self):
         uptime = max(time.time() - self.start_time, 0.001)
@@ -128,7 +151,6 @@ class SimpleFrameServer:
             last_upload_age_ms = None
             if self.latest_frame_time is not None:
                 last_upload_age_ms = int(max((time.time() - self.latest_frame_time) * 1000, 0))
-
             return {
                 "uptime_sec": round(uptime, 2),
                 "frames_uploaded": self.frames_uploaded,
@@ -148,18 +170,28 @@ class SimpleFrameServer:
             path = urlsplit(target).path
 
             if method == "GET":
-                # TODO-B6: Route GET endpoints: /, /index.html, /app.js, /frame, and /stats.
-                _ = path
-                self._send_response(client_sock, 501, "Not Implemented")
+                # B6: Route GET endpoints
+                if path in ("/", "/index.html"):
+                    self._serve_static(client_sock, "index.html", "text/html; charset=utf-8")
+                elif path == "/app.js":
+                    self._serve_static(client_sock, "app.js", "application/javascript; charset=utf-8")
+                elif path == "/frame":
+                    self._handle_get_frame(client_sock)
+                elif path == "/stats":
+                    self._send_json(client_sock, 200, self.stats())
+                else:
+                    self._send_response(client_sock, 404, "Not Found")
             elif method == "POST":
-                # TODO-B7: Route POST /upload-frame and reject unsupported POST paths.
-                _ = (path, headers, body)
-                self._send_response(client_sock, 501, "Not Implemented")
+                # B7: Route POST endpoints
+                if path == "/upload-frame":
+                    self._handle_upload_frame(client_sock, headers, body)
+                else:
+                    self._send_response(client_sock, 404, "Not Found")
             else:
                 self._send_response(client_sock, 405, "Method Not Allowed")
 
         except Exception as exc:
-            print(f"[HTTP-SERVER] Client handler error from {addr}: {exc}")
+            print(f"[HTTP-SERVER] Error from {addr}: {exc}")
             try:
                 self._send_response(client_sock, 500, "Internal Server Error")
             except Exception:
@@ -175,9 +207,7 @@ class SimpleFrameServer:
         self.running = True
 
         print(f"[HTTP-SERVER] Listening on http://127.0.0.1:{self.port}")
-        print("[HTTP-SERVER] Open the page and click 'Start Sharing Window'.")
-        print("[HTTP-SERVER] Browser uploads JPEG frames to POST /upload-frame")
-        print("[HTTP-SERVER] UDP sender reads latest frame from GET /frame")
+        print("[HTTP-SERVER] Open browser and click 'Start Sharing Window'")
 
         try:
             while self.running:

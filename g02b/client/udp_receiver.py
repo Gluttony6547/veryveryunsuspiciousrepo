@@ -7,10 +7,8 @@ import numpy as np
 UDP_IP = "0.0.0.0"
 UDP_PORT = 5005
 
-# Simple packet header format: frame_id (I), chunk_id (H), total_chunks (H), payload_len (H)
 HEADER_FORMAT = "!IHHH"
 HEADER_SIZE = struct.calcsize(HEADER_FORMAT)
-
 FRAME_TIMEOUT = 2.0
 MAX_ACTIVE_FRAMES = 20
 
@@ -30,8 +28,6 @@ def main():
     stat_start = time.time()
 
     print(f"[UDP-RECEIVER] Listening on {UDP_IP}:{UDP_PORT}")
-    print(f"[UDP-RECEIVER] Display: {display_window}")
-    print("[UDP-RECEIVER] Simple UDP streaming (no HMAC, no CRC32)")
 
     try:
         while True:
@@ -39,23 +35,54 @@ def main():
                 packet, addr = sock.recvfrom(1200)
                 received_packets += 1
 
-                # TODO-B15: Validate packet and unpack header metadata.
-                # TODO-B16: Store payload chunks by frame_id/chunk_id with timeout eviction.
-                # TODO-B17: Reassemble complete frame, decode JPEG, and render with OpenCV.
-                # Placeholder mode: receiver currently tracks packet rate only.
-                _ = (packet, addr, frames)
+                # B15: Validate and unpack header
+                if len(packet) < HEADER_SIZE:
+                    continue
+                frame_id, chunk_id, total_chunks, payload_len = struct.unpack(
+                    HEADER_FORMAT, packet[:HEADER_SIZE]
+                )
+                payload = packet[HEADER_SIZE:HEADER_SIZE + payload_len]
+
+                # B16: Buffer chunks with timeout eviction
+                now = time.time()
+                if frame_id not in frames:
+                    if len(frames) >= MAX_ACTIVE_FRAMES:
+                        oldest = min(frames, key=lambda k: frames[k]["ts"])
+                        del frames[oldest]
+                    frames[frame_id] = {"chunks": {}, "total": total_chunks, "ts": now}
+
+                frames[frame_id]["chunks"][chunk_id] = payload
+                frames[frame_id]["ts"] = now
+
+                expired = [fid for fid, f in frames.items()
+                           if now - f["ts"] > FRAME_TIMEOUT]
+                for fid in expired:
+                    del frames[fid]
+
+                # B17: Reassemble and display
+                fd = frames[frame_id]
+                if len(fd["chunks"]) == fd["total"]:
+                    ordered = b"".join(fd["chunks"][i] for i in range(fd["total"]))
+                    del frames[frame_id]
+
+                    arr = np.frombuffer(ordered, dtype=np.uint8)
+                    img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+                    if img is not None:
+                        cv2.imshow(display_window, img)
+                        received_frames += 1
+
+                if cv2.waitKey(1) & 0xFF == ord('q'):
+                    break
 
             except socket.timeout:
                 pass
 
-            # Statistics
             now = time.time()
             if now - stat_start >= 1.0:
                 elapsed = now - stat_start
                 pps = received_packets / elapsed
                 fps = received_frames / elapsed
-                print(f"[UDP-RECEIVER] Packets/s: {pps:.0f}, Frames/s: {fps:.1f}, Active frames: {len(frames)}")
-                
+                print(f"[UDP-RECEIVER] Packets/s: {pps:.0f}, Frames/s: {fps:.1f}, Active: {len(frames)}")
                 received_packets = 0
                 received_frames = 0
                 stat_start = now

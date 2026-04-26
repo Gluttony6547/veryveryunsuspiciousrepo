@@ -21,9 +21,7 @@ let localStartTimeMs = Date.now();
 const uploadCanvas = document.createElement("canvas");
 const uploadCtx = uploadCanvas.getContext("2d", { alpha: false });
 
-function setStatus(text) {
-    statusText.textContent = text;
-}
+function setStatus(text) { statusText.textContent = text; }
 
 function refreshMirroredFrame() {
     mirroredFrame.src = `/frame?t=${Date.now()}`;
@@ -31,9 +29,7 @@ function refreshMirroredFrame() {
 
 function scaleToMax(width, height, maxDimension) {
     const maxSide = Math.max(width, height);
-    if (maxSide <= maxDimension) {
-        return [width, height];
-    }
+    if (maxSide <= maxDimension) return [width, height];
     const ratio = maxDimension / maxSide;
     return [Math.round(width * ratio), Math.round(height * ratio)];
 }
@@ -41,11 +37,7 @@ function scaleToMax(width, height, maxDimension) {
 async function refreshStats() {
     try {
         const response = await fetch("/stats", { cache: "no-store" });
-        if (!response.ok) {
-            setStatus("HTTP server active, stats unavailable");
-            return;
-        }
-
+        if (!response.ok) { setStatus("HTTP server active, stats unavailable"); return; }
         const data = await response.json();
         const age = data.last_upload_age_ms == null ? "-" : `${data.last_upload_age_ms}ms`;
         statsText.textContent =
@@ -57,40 +49,54 @@ async function refreshStats() {
 }
 
 function stopSharing() {
-    if (uploadTimer) {
-        clearInterval(uploadTimer);
-        uploadTimer = null;
-    }
-    if (mirrorTimer) {
-        clearInterval(mirrorTimer);
-        mirrorTimer = null;
-    }
-
+    if (uploadTimer) { clearInterval(uploadTimer); uploadTimer = null; }
+    if (mirrorTimer) { clearInterval(mirrorTimer); mirrorTimer = null; }
     if (displayStream) {
-        for (const track of displayStream.getTracks()) {
-            track.stop();
-        }
+        for (const track of displayStream.getTracks()) track.stop();
         displayStream = null;
     }
-
     localPreview.srcObject = null;
     startButton.disabled = false;
     stopButton.disabled = true;
-    setStatus("Sharing stopped. Click 'Start Sharing Window' to continue.");
+    setStatus("Sharing stopped.");
 }
 
 function uploadCurrentFrame() {
-    if (!displayStream || isUploading) {
-        return;
-    }
-    if (!localPreview.videoWidth || !localPreview.videoHeight) {
-        return;
-    }
+    if (!displayStream || isUploading) return;
+    if (!localPreview.videoWidth || !localPreview.videoHeight) return;
 
-    // TODO-B18: Scale source frame with `scaleToMax` and draw it to uploadCanvas.
-    // TODO-B19: Convert canvas to JPEG blob using `toBlob` and JPEG_QUALITY.
-    // TODO-B20: POST blob to `/upload-frame` and update status message on success/failure.
-    // TODO-B21: Update localUploadedFrames and local FPS indicator.
+    // B18: Scale and draw to canvas
+    const [w, h] = scaleToMax(localPreview.videoWidth, localPreview.videoHeight, MAX_DIMENSION);
+    uploadCanvas.width = w;
+    uploadCanvas.height = h;
+    uploadCtx.drawImage(localPreview, 0, 0, w, h);
+
+    // B19: Encode to JPEG blob
+    isUploading = true;
+    uploadCanvas.toBlob(async (blob) => {
+        if (!blob) { isUploading = false; return; }
+        try {
+            // B20: POST to /upload-frame
+            const resp = await fetch("/upload-frame", {
+                method: "POST",
+                headers: { "Content-Type": "image/jpeg", "Content-Length": blob.size },
+                body: blob,
+            });
+            if (resp.ok) {
+                // B21: Update local FPS indicator
+                localUploadedFrames++;
+                const elapsed = (Date.now() - localStartTimeMs) / 1000;
+                const fps = (localUploadedFrames / elapsed).toFixed(1);
+                setStatus(`Sharing... local upload FPS: ${fps}`);
+            } else {
+                setStatus("Upload failed: " + resp.status);
+            }
+        } catch (e) {
+            setStatus("Upload error: " + e.message);
+        } finally {
+            isUploading = false;
+        }
+    }, "image/jpeg", JPEG_QUALITY);
 }
 
 async function startSharing() {
@@ -98,14 +104,31 @@ async function startSharing() {
         setStatus("Your browser does not support getDisplayMedia");
         return;
     }
-
     try {
-        // TODO-B22: Request display stream with `getDisplayMedia` at CAPTURE_FPS.
-        // TODO-B23: Attach stream to localPreview and start playback.
-        // TODO-B24: Enable/disable buttons and reset local upload counters.
-        // TODO-B25: Start periodic upload and mirrored-frame refresh timers.
-        // TODO-B26: Stop sharing automatically when browser capture track ends.
-        setStatus("TODO-B22..B26: implement screen capture + upload pipeline.");
+        // B22: Request display stream
+        displayStream = await navigator.mediaDevices.getDisplayMedia({
+            video: { frameRate: CAPTURE_FPS },
+            audio: false,
+        });
+
+        // B23: Attach to preview video
+        localPreview.srcObject = displayStream;
+        await localPreview.play();
+
+        // B24: Update buttons and reset counters
+        startButton.disabled = true;
+        stopButton.disabled = false;
+        localUploadedFrames = 0;
+        localStartTimeMs = Date.now();
+        setStatus("Sharing started...");
+
+        // B25: Start upload and mirror timers
+        uploadTimer = setInterval(uploadCurrentFrame, 1000 / CAPTURE_FPS);
+        mirrorTimer = setInterval(refreshMirroredFrame, FRAME_REFRESH_MS);
+
+        // B26: Auto-stop when track ends
+        displayStream.getVideoTracks()[0].addEventListener("ended", stopSharing);
+
     } catch {
         setStatus("Screen share canceled or permission denied");
     }
@@ -115,9 +138,7 @@ startButton.addEventListener("click", startSharing);
 stopButton.addEventListener("click", stopSharing);
 
 mirroredFrame.addEventListener("error", () => {
-    if (!displayStream) {
-        setStatus("Waiting for first uploaded frame...");
-    }
+    if (!displayStream) setStatus("Waiting for first uploaded frame...");
 });
 
 refreshStats();
