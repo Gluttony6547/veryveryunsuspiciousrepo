@@ -5,7 +5,7 @@
 | Nama           | NRP        | Kelas     |
 | ---            | ---        | ----------|
 | Naufal Dariskarim                | 5025231027            | D          |
-| Rynofaldi Damario Dzaki               |            | D          |
+| Rynofaldi Damario Dzaki               | 5025231042           | D          |
 
 ## Link Youtube (Unlisted)
 Link ditaruh di bawah ini
